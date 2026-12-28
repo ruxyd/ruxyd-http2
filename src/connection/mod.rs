@@ -830,14 +830,13 @@ impl<W> Connection<W> {
             self.abort_with_reason(ClosedReason::Timeout);
         }
         let ack_wait = self.drain_ack_wait();
-        if let Some(drain) = self.drain.as_mut() {
-            if drain
+        if let Some(drain) = self.drain.as_mut()
+            && drain
                 .ping_sent_at
                 .is_some_and(|sent| now.saturating_duration_since(sent) >= ack_wait)
-                && !drain.acknowledged
-            {
-                drain.ack_expired = true;
-            }
+            && !drain.acknowledged
+        {
+            drain.ack_expired = true;
         }
         self.retry_control();
     }

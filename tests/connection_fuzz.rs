@@ -24,7 +24,7 @@ const WIRE_LIMIT: usize = 32 * 1024;
 const RECEIVE_CALL_LIMIT: usize = 65_536;
 const WORK_STEPS: usize = 4;
 const FINISH_STEPS: usize = 64;
-const LARGE_RESPONSE: [u8; 64 * 1024] = [b'x'; 64 * 1024];
+static LARGE_RESPONSE: [u8; 64 * 1024] = [b'x'; 64 * 1024];
 const SMALL_RESPONSE: &[u8] = b"reply-body";
 
 struct Rng(u64);
@@ -340,7 +340,7 @@ fn corpus() -> Vec<Vec<u8>> {
         pings.extend(frame(6, 0, 0, b"flood123"));
     }
     let mut fields = preface();
-    fields.extend(frame(1, 5, 1, &vec![0x82; 129]));
+    fields.extend(frame(1, 5, 1, &[0x82; 129]));
     let mut padding = preface();
     padding.extend(frame(1, 4, 1, upload));
     padding.extend(frame(0, 9, 1, b"\x03abc\0\0\0"));
@@ -525,10 +525,10 @@ fn transport(
     if !force && rng.below(3) == 0 {
         return;
     }
-    if held.is_none() {
-        if let Some(batch) = core.take_output(1 + rng.below(512)) {
-            *held = Some((batch, 0));
-        }
+    if held.is_none()
+        && let Some(batch) = core.take_output(1 + rng.below(512))
+    {
+        *held = Some((batch, 0));
     }
     let Some((batch, reported)) = held.as_mut() else {
         return;

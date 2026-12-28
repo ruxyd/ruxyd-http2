@@ -519,19 +519,46 @@ impl Output {
         control: bool,
         marker: Option<Marker>,
     ) -> bool {
-        self.frame_tagged(kind, flags, stream_id, payload, control, marker, None)
+        let header = Header {
+            length: payload.len(),
+            kind,
+            flags,
+            stream_id,
+        };
+        self.queue_frame(header, payload, control, marker, None)
     }
 
-    pub(crate) fn frame_tagged(
+    /// Queue one ALTSVC frame. If it is discarded unsent, `advertisement` is
+    /// returned.
+    pub(crate) fn altsvc(
         &mut self,
-        kind: u8,
-        flags: u8,
         stream_id: u32,
+        payload: &[u8],
+        advertisement: AdvertisementId,
+    ) -> bool {
+        let header = Header {
+            length: payload.len(),
+            kind: frame::ALTSVC,
+            flags: 0,
+            stream_id,
+        };
+        self.queue_frame(header, payload, false, None, Some(advertisement))
+    }
+
+    fn queue_frame(
+        &mut self,
+        header: Header,
         payload: &[u8],
         control: bool,
         marker: Option<Marker>,
         advertisement: Option<AdvertisementId>,
     ) -> bool {
+        let Header {
+            kind,
+            flags,
+            stream_id,
+            ..
+        } = header;
         if payload.len() > frame::MAX_FRAME_SIZE || stream_id > frame::MAX_STREAM_ID {
             return false;
         }
@@ -543,15 +570,7 @@ impl Output {
             return false;
         }
         let mut bytes = Vec::with_capacity(length);
-        bytes.extend_from_slice(
-            &Header {
-                length: payload.len(),
-                kind,
-                flags,
-                stream_id,
-            }
-            .encode(),
-        );
+        bytes.extend_from_slice(&header.encode());
         bytes.extend_from_slice(payload);
         self.queue(
             Group {

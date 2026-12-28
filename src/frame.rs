@@ -160,7 +160,7 @@ impl Header {
             RST_STREAM => self.length == RST_STREAM_PAYLOAD_LEN,
             WINDOW_UPDATE => self.length == WINDOW_UPDATE_PAYLOAD_LEN,
             SETTINGS => {
-                self.length % crate::settings::SETTING_LEN == 0
+                self.length.is_multiple_of(crate::settings::SETTING_LEN)
                     && (!self.has(ACK) || self.length == 0)
             }
             PUSH_PROMISE => {

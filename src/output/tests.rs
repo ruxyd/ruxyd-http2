@@ -346,10 +346,10 @@ fn cancellation_returns_only_unsent_advertisement_tokens() {
     let history = crate::altsvc::Advertisements::default();
     let tag = history.next_id().unwrap();
     let mut output = Output::new(7);
-    assert!(output.frame_tagged(frame::ALTSVC, 0, 1, b"\0\0clear", false, None, Some(tag)));
+    assert!(output.altsvc(1, b"\0\0clear", tag));
     assert_eq!(output.discard_stream(1).advertisements, vec![tag]);
     assert!(!output.pending());
-    assert!(output.frame_tagged(frame::ALTSVC, 0, 3, b"\0\0clear", false, None, Some(tag)));
+    assert!(output.altsvc(3, b"\0\0clear", tag));
     let started = output.take(1).unwrap();
     assert!(output.discard_stream(3).advertisements.is_empty());
     output.drained(started.id, started.wire.len()).unwrap();

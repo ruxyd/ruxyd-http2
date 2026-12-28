@@ -78,15 +78,7 @@ impl<W> Connection<W> {
         let mut payload = Vec::with_capacity(payload_length);
         payload.extend_from_slice(&0u16.to_be_bytes());
         payload.extend_from_slice(value);
-        assert!(self.output.frame_tagged(
-            frame::ALTSVC,
-            0,
-            stream_id,
-            &payload,
-            false,
-            None,
-            Some(id)
-        ));
+        assert!(self.output.altsvc(stream_id, &payload, id));
         self.altsvc.accepted(id, origin, value);
         self.send_since.get_or_insert(self.last_now);
         Ok(SendResult::Accepted)

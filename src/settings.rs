@@ -53,9 +53,7 @@ impl Setting {
     pub fn validate_server(self) -> Result<(), ErrorCode> {
         match self.identifier {
             ENABLE_PUSH if self.value > 1 => Err(ErrorCode::ProtocolError),
-            INITIAL_WINDOW_SIZE if self.value > MAX_WINDOW_SIZE as u32 => {
-                Err(ErrorCode::FlowControlError)
-            }
+            INITIAL_WINDOW_SIZE if self.value > MAX_WINDOW_SIZE => Err(ErrorCode::FlowControlError),
             MAX_FRAME_SIZE_SETTING
                 if !(DEFAULT_MAX_FRAME_SIZE as u32..=MAX_FRAME_SIZE as u32)
                     .contains(&self.value) =>

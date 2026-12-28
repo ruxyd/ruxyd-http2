@@ -95,7 +95,7 @@ fn feed(connection: &mut Connection<Vec<u8>>, input: &[u8], now: Instant, host: 
     panic!("bounded receive did not finish");
 }
 fn setup(config: Config, now: Instant) -> (Connection<Vec<u8>>, AuditHost) {
-    let mut connection = Connection::new(config, 0x6175_6469_74, now).unwrap();
+    let mut connection = Connection::new(config, 0x61_7564_6974, now).unwrap();
     let mut host = AuditHost::default();
     let mut preface = crate::PREFACE.to_vec();
     preface.extend(frame(frame::SETTINGS, 0, 0, &[]));

@@ -370,16 +370,18 @@ impl<W> Connection<W> {
         // Payload arrival is complete. Splitting pure SETTINGS/window wake
         // work across polls must not masquerade as incomplete network input.
         self.frame_since = None;
-        if f.header.kind == frame::SETTINGS && !f.header.has(frame::ACK) && f.stream_error.is_none()
+        if f.header.kind == frame::SETTINGS
+            && !f.header.has(frame::ACK)
+            && f.stream_error.is_none()
+            && !self.apply_settings(f, budget)
         {
-            if !self.apply_settings(f, budget) {
-                return Drive::Budget;
-            }
+            return Drive::Budget;
         }
-        if f.header.kind == frame::WINDOW_UPDATE && f.stream_error.is_none() {
-            if !self.apply_window_update(f, budget) {
-                return Drive::Budget;
-            }
+        if f.header.kind == frame::WINDOW_UPDATE
+            && f.stream_error.is_none()
+            && !self.apply_window_update(f, budget)
+        {
+            return Drive::Budget;
         }
         if matches!(f.header.kind, frame::HEADERS | frame::CONTINUATION)
             && f.header.has(frame::END_HEADERS)
@@ -467,10 +469,11 @@ impl<W> Connection<W> {
                 );
             }
             frame::PING => {
-                if let Some(drain) = self.drain.as_mut() {
-                    if drain.ping_drained && drain.ping.as_slice() == f.payload {
-                        drain.acknowledged = true;
-                    }
+                if let Some(drain) = self.drain.as_mut()
+                    && drain.ping_drained
+                    && drain.ping.as_slice() == f.payload
+                {
+                    drain.acknowledged = true;
                 }
             }
             frame::WINDOW_UPDATE => {

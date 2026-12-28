@@ -198,11 +198,11 @@ impl<W> Connection<W> {
         self.flush_goaway();
         if self.error.is_none() {
             while let Some(reference) = self.reset_ready.pop_front() {
-                if let Some(code) = self.streams.open(reference).and_then(|s| s.pending_reset) {
-                    if self.reset(reference, code) == SendResult::OutputBlocked {
-                        self.reset_ready.push_front(reference);
-                        break;
-                    }
+                if let Some(code) = self.streams.open(reference).and_then(|s| s.pending_reset)
+                    && self.reset(reference, code) == SendResult::OutputBlocked
+                {
+                    self.reset_ready.push_front(reference);
+                    break;
                 }
             }
             self.flush_credit();

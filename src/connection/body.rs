@@ -73,14 +73,14 @@ impl<W> Connection<W> {
         self.recv_window
             .release(n)
             .expect("frame payload charged once");
-        if let Some(reference) = f.stream {
-            if let Some(stream) = self.streams.open_mut(reference) {
-                stream
-                    .recv_window
-                    .release(n)
-                    .expect("stream payload charged once");
-                self.queue_credit(reference);
-            }
+        if let Some(reference) = f.stream
+            && let Some(stream) = self.streams.open_mut(reference)
+        {
+            stream
+                .recv_window
+                .release(n)
+                .expect("stream payload charged once");
+            self.queue_credit(reference);
         }
     }
 
