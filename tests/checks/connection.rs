@@ -1,7 +1,8 @@
-//! Public-API deterministic smoke corpus. Independent RFC/frame tests are
-//! the conformance oracle; this test targets bounded progress and ownership
-//! across malformed input, fragmentation and host/transport interleavings.
-
+//! A connection with a host and a transport that behave as the choices say.
+//! Independent RFC/frame tests are the conformance oracle; this targets
+//! bounded progress and ownership across malformed input, fragmentation and
+//! host/transport interleavings.
+use super::Choices;
 use ruxyd_http2::{
     Admitted, ApiError, BodyAction, BodyError, Budget, Connection, DataStop, ErrorCode, Field,
     Fields, Head, Host, OutputBatch, ReadyReason, ReceiveStop, SendResult, StreamRef,
@@ -14,11 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Fixed reproducible coverage comparable to the existing H3/HPACK smoke.
-const CASES: usize = 200_000;
-const SEED: u64 = 0x7275_7879_6468_3221;
 /// All accepted/mutated inputs stay small even when a wire length says more.
-const WIRE_LIMIT: usize = 32 * 1024;
+pub const WIRE_LIMIT: usize = 32 * 1024;
 /// Generous for a complete 32 KiB input delivered one byte at a time, while
 /// still failing a parser that yields forever without consuming or closing.
 const RECEIVE_CALL_LIMIT: usize = 65_536;
@@ -26,49 +24,6 @@ const WORK_STEPS: usize = 4;
 const FINISH_STEPS: usize = 64;
 static LARGE_RESPONSE: [u8; 64 * 1024] = [b'x'; 64 * 1024];
 const SMALL_RESPONSE: &[u8] = b"reply-body";
-
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-    fn bytes(&mut self, maximum: usize) -> Vec<u8> {
-        let n = self.below(maximum + 1);
-        (0..n).map(|_| self.next() as u8).collect()
-    }
-    fn mutate(&mut self, seed: &[u8]) -> Vec<u8> {
-        let mut wire = seed.to_vec();
-        for _ in 0..1 + self.below(4) {
-            match self.below(4) {
-                0 if !wire.is_empty() => {
-                    let i = self.below(wire.len());
-                    wire[i] ^= 1 << self.below(8);
-                }
-                1 if !wire.is_empty() => {
-                    let i = self.below(wire.len());
-                    wire[i] = self.next() as u8;
-                }
-                2 => {
-                    let at = self.below(wire.len() + 1);
-                    let extra = self.bytes(8);
-                    wire.splice(at..at, extra);
-                }
-                _ => {
-                    let end = self.below(wire.len() + 1);
-                    wire.truncate(end);
-                }
-            }
-        }
-        wire.truncate(WIRE_LIMIT);
-        wire
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Owner {
@@ -202,7 +157,7 @@ impl Model {
             drop(closed);
         }
     }
-    fn release(&mut self, core: &mut Connection<Work>, rng: &mut Rng, all: bool) {
+    fn release(&mut self, core: &mut Connection<Work>, rng: &mut Choices, all: bool) {
         let mut keep = Vec::new();
         for (stream, bytes) in self.credits.drain(..) {
             let Some(outstanding) = core.receiving_credit(stream) else {
@@ -279,21 +234,21 @@ impl Host for Model {
 
 /// Independent wire envelope: deliberately does not call the engine's frame
 /// encoder, so malformed length/type/flag mutations are not normalized away.
-fn frame(kind: u8, flags: u8, id: u32, payload: &[u8]) -> Vec<u8> {
+pub fn frame(kind: u8, flags: u8, id: u32, payload: &[u8]) -> Vec<u8> {
     let n = payload.len();
     let mut wire = vec![(n >> 16) as u8, (n >> 8) as u8, n as u8, kind, flags];
     wire.extend_from_slice(&id.to_be_bytes());
     wire.extend_from_slice(payload);
     wire
 }
-fn preface() -> Vec<u8> {
+pub fn preface() -> Vec<u8> {
     [
         ruxyd_http2::PREFACE.as_slice(),
         frame(4, 0, 0, &[]).as_slice(),
     ]
     .concat()
 }
-fn corpus() -> Vec<Vec<u8>> {
+pub fn corpus() -> Vec<Vec<u8>> {
     // RFC 7541 static :method GET, :scheme http, :path /, then a literal
     // :authority localhost. Static expectations do not depend on our encoder.
     let get = b"\x82\x86\x84\x01\x09localhost";
@@ -381,7 +336,7 @@ fn bounds(core: &Connection<Work>, model: &Model, limit: usize) {
 fn pump(
     core: &mut Connection<Work>,
     model: &mut Model,
-    rng: &mut Rng,
+    rng: &mut Choices,
     now: Instant,
     cfg: &Config,
     owner: u64,
@@ -518,7 +473,7 @@ fn pump(
 fn transport(
     core: &mut Connection<Work>,
     held: &mut Option<(OutputBatch, usize)>,
-    rng: &mut Rng,
+    rng: &mut Choices,
     now: Instant,
     force: bool,
 ) {
@@ -615,15 +570,13 @@ struct CaseNote<'a> {
 impl Drop for CaseNote<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            eprintln!(
-                "connection smoke seed={SEED:#x} case={} wire={:02x?}",
-                self.case, self.wire
-            );
+            eprintln!("connection case={} wire={:02x?}", self.case, self.wire);
         }
     }
 }
 
-fn run_case(case: usize, wire: &[u8], rng: &mut Rng, epoch: Instant) {
+/// One connection from its preface to its end. `case` selects the profile.
+pub fn run_case(case: usize, wire: &[u8], rng: &mut Choices, epoch: Instant) {
     let _note = CaseNote { case, wire };
     let owner = case as u64 + 1;
     let mut now = epoch + Duration::from_secs(case as u64);
@@ -799,35 +752,55 @@ fn run_case(case: usize, wire: &[u8], rng: &mut Rng, epoch: Instant) {
     }
 }
 
-#[test]
-fn connection_survives_200k_deterministic_inputs_splits_and_owner_interleavings() {
-    let mut rng = Rng(SEED);
-    let seeds = corpus();
-    let epoch = Instant::now();
-    for case in 0..CASES {
-        let input = if case % 257 == 0 {
-            seeds[4].clone() // large response / output backpressure profile
-        } else if case % 4096 == 1 {
-            seeds[5].clone() // enough mandatory replies to pressure descriptors
-        } else {
-            match case % 4 {
-                0 => rng.bytes(512),
-                1 => {
-                    let seed = rng.below(seeds.len());
-                    rng.mutate(&seeds[seed])
-                }
-                2 => {
-                    let seed = rng.below(seeds.len());
-                    seeds[seed].clone()
-                }
-                _ => {
-                    let mut input = preface();
-                    input.extend(rng.bytes(512));
-                    input
-                }
-            }
-        };
-        assert!(input.len() <= WIRE_LIMIT);
-        run_case(case, &input, &mut rng, epoch);
+/// Bytes of a fuzz input that decide what host and transport do.
+const CHOICES: usize = 64;
+
+/// A fuzz input: how to read it, the profile, the choices and the wire.
+pub fn connection(data: &[u8]) {
+    let Some((&[form, high, low], rest)) = data.split_first_chunk() else {
+        return;
+    };
+    let (choices, rest) = rest.split_at(rest.len().min(CHOICES));
+    let mut wire = match form % 3 {
+        0 => rest.to_vec(),
+        1 => [&preface(), rest].concat(),
+        _ => [preface(), frames(rest)].concat(),
+    };
+    wire.truncate(WIRE_LIMIT);
+    let case = usize::from(u16::from_be_bytes([high, low]));
+    run_case(case, &wire, &mut Choices::given(choices), Instant::now());
+}
+
+/// Frames whose lengths are right, so that a change of one leaves the others.
+fn frames(mut data: &[u8]) -> Vec<u8> {
+    let mut wire = Vec::new();
+    while let Some((&[kind, flags, id, length], rest)) = data.split_first_chunk() {
+        let (payload, rest) = rest.split_at(rest.len().min(length.into()));
+        // The type may name every known frame and some unknown ones.
+        wire.extend(frame(kind % 20, flags, id.into(), payload));
+        data = rest;
     }
+    wire
+}
+
+/// First inputs of `cargo fuzz`: the corpus in each form that fits it.
+pub fn fuzz_seeds() -> Vec<Vec<u8>> {
+    let start = |form: u8, case: u8| [&[form, 0, case][..], &[7; CHOICES]].concat();
+    let mut seeds = Vec::new();
+    for wire in corpus() {
+        for case in 0..6 {
+            seeds.push([start(0, case), wire.clone()].concat());
+        }
+        let mut list = start(2, 1);
+        let mut rest = &wire[preface().len()..];
+        while let Some((&[_, high, low, kind, flags, _, _, _, id], tail)) = rest.split_first_chunk()
+        {
+            let (payload, tail) = tail.split_at(usize::from(u16::from_be_bytes([high, low])));
+            list.extend([kind, flags, id, payload.len() as u8]);
+            list.extend(payload);
+            rest = tail;
+        }
+        seeds.push(list);
+    }
+    seeds
 }

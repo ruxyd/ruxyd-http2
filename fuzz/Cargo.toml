@@ -1,0 +1,31 @@
+# First inputs:  cargo test --test mutations -- --ignored
+# One target:    cargo +nightly fuzz run connection -- -max_len=4096
+[package]
+name = "ruxyd-http2-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1.11.1"
+libfuzzer-sys = "0.4"
+ruxyd-http2 = { path = ".." }
+
+[[bin]]
+name = "connection"
+path = "fuzz_targets/connection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hpack"
+path = "fuzz_targets/hpack.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
