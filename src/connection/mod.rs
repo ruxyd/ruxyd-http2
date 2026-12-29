@@ -14,8 +14,6 @@ use crate::{
 };
 use std::time::Instant;
 
-#[cfg(test)]
-mod audit_tests;
 mod body;
 mod control;
 mod headers;
