@@ -239,6 +239,10 @@ impl<W> Connection<W> {
                 identifier: settings::MAX_HEADER_LIST_SIZE,
                 value: config.max_field_section as u32,
             },
+            Setting {
+                identifier: settings::MAX_FRAME_SIZE_SETTING,
+                value: MAX_RECEIVED_FRAME as u32,
+            },
         ] {
             settings_payload.extend_from_slice(&setting.encode());
         }

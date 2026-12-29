@@ -112,7 +112,7 @@ impl<W> Connection<W> {
                 let Some(header) = header else {
                     continue;
                 };
-                let stream_error = match header.validate_server(frame::DEFAULT_MAX_FRAME_SIZE) {
+                let stream_error = match header.validate_server(MAX_RECEIVED_FRAME) {
                     Ok(()) => None,
                     Err(error) if error.stream_id.is_some() => Some(error.code),
                     Err(error) => {
@@ -123,6 +123,14 @@ impl<W> Connection<W> {
                         };
                     }
                 };
+                // The only payload that is kept until the frame is complete.
+                if header.kind == frame::SETTINGS && header.length > frame::DEFAULT_MAX_FRAME_SIZE {
+                    self.fail(ErrorCode::EnhanceYourCalm, "SETTINGS frame too large");
+                    return Received {
+                        consumed,
+                        stop: ReceiveStop::Closing,
+                    };
+                }
                 if self.first_settings && (header.kind != frame::SETTINGS || header.has(frame::ACK))
                 {
                     self.fail(
@@ -149,6 +157,7 @@ impl<W> Connection<W> {
                 self.pending = Some(PendingFrame::new(header, stream_error));
             }
             let mut pending = self.pending.take().unwrap();
+            let before = pending.offset;
             let drive = self.drive_frame(
                 &mut pending,
                 &input[consumed..],
@@ -156,6 +165,12 @@ impl<W> Connection<W> {
                 budget,
                 host,
             );
+            // A slow upload has as long for a part of a large frame as for a
+            // frame of the initial size.
+            let part = |offset| offset / frame::DEFAULT_MAX_FRAME_SIZE;
+            if pending.header.kind == frame::DATA && part(pending.offset) != part(before) {
+                self.frame_since = Some(received_at);
+            }
             match drive {
                 Drive::Done => {
                     if let Some(reservation) = pending.reservation.take() {

@@ -57,7 +57,7 @@ impl Host for Recorder {
 
 fn frame(kind: u8, flags: u8, id: u32, payload: &[u8]) -> Vec<u8> {
     let len = payload.len();
-    assert!(len <= frame::DEFAULT_MAX_FRAME_SIZE);
+    assert!(len <= MAX_RECEIVED_FRAME);
     let mut bytes = vec![(len >> 16) as u8, (len >> 8) as u8, len as u8, kind, flags];
     bytes.extend_from_slice(&id.to_be_bytes());
     bytes.extend_from_slice(payload);

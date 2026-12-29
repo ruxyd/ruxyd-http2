@@ -205,3 +205,47 @@ fn pure_peer_credit_wait_does_not_arm_the_transport_send_deadline() {
         "peer credit wait remains a per-request host timeout"
     );
 }
+
+/// As a frame of the initial size has to arrive within the deadline, so has
+/// each such part of a larger one.
+#[test]
+fn each_part_of_a_large_data_frame_has_the_whole_deadline() {
+    let part = frame::DEFAULT_MAX_FRAME_SIZE;
+    let start = Instant::now();
+    let config = Config {
+        stream_window: MAX_RECEIVED_FRAME as u32,
+        ..Config::default()
+    };
+    let nearly = config.header_timeout - Duration::from_millis(1);
+    let (mut connection, mut host) = setup(config, start);
+    feed(&mut connection, &head(1, false, None), start, &mut host);
+    let wire = frame(
+        frame::DATA,
+        frame::END_STREAM,
+        1,
+        &vec![1; MAX_RECEIVED_FRAME],
+    );
+    let mut now = start;
+    feed(&mut connection, &wire[..frame::HEADER_LEN], now, &mut host);
+    for piece in wire[frame::HEADER_LEN..].chunks(part) {
+        now += nearly;
+        connection.poll_timeout(now);
+        feed(&mut connection, piece, now, &mut host);
+        assert!(connection.error().is_none());
+    }
+    assert_eq!((host.delivered, host.ended), (MAX_RECEIVED_FRAME, 1));
+    assert_eq!(connection.frame_since, None);
+
+    let (mut connection, mut host) = setup(connection.config.clone(), start);
+    feed(&mut connection, &head(1, false, None), start, &mut host);
+    // Less than a part, however often something comes, is too slow.
+    feed(&mut connection, &wire[..part], start, &mut host);
+    feed(
+        &mut connection,
+        &wire[part..][..5],
+        start + nearly,
+        &mut host,
+    );
+    connection.poll_timeout(start + connection.config.header_timeout);
+    assert_eq!(connection.error().unwrap().code, ErrorCode::ProtocolError);
+}

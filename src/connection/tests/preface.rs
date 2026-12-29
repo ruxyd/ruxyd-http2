@@ -50,24 +50,52 @@ fn invalid_last_preface_byte_and_missing_first_settings_fail() {
 #[test]
 fn oversized_envelope_fails_without_waiting_for_payload() {
     let now = Instant::now();
-    let mut connection = Connection::new(Config::default(), 1, now).unwrap();
-    let mut wire = preface();
-    wire.extend_from_slice(
-        &Header {
-            length: frame::DEFAULT_MAX_FRAME_SIZE + 1,
-            kind: frame::DATA,
-            flags: 0,
-            stream_id: 1,
-        }
-        .encode(),
-    );
-    let result = connection.receive(
-        &wire,
-        false,
-        now,
-        Budget::default(),
-        &mut Recorder::default(),
-    );
-    assert_eq!(result.consumed, wire.len());
-    assert_eq!(connection.error().unwrap().code, ErrorCode::FrameSizeError);
+    for (kind, stream_id, length, code) in [
+        (
+            frame::DATA,
+            1,
+            MAX_RECEIVED_FRAME + 1,
+            ErrorCode::FrameSizeError,
+        ),
+        // Nothing sensible needs so many settings, and they are kept.
+        (
+            frame::SETTINGS,
+            0,
+            frame::DEFAULT_MAX_FRAME_SIZE + 2,
+            ErrorCode::EnhanceYourCalm,
+        ),
+    ] {
+        let mut connection = Connection::new(Config::default(), 1, now).unwrap();
+        let mut wire = preface();
+        wire.extend_from_slice(
+            &Header {
+                length,
+                kind,
+                flags: 0,
+                stream_id,
+            }
+            .encode(),
+        );
+        let result = connection.receive(
+            &wire,
+            false,
+            now,
+            Budget::default(),
+            &mut Recorder::default(),
+        );
+        assert_eq!(result.consumed, wire.len());
+        assert_eq!(connection.error().unwrap().code, code);
+    }
+}
+
+#[test]
+fn the_first_settings_tell_the_largest_frame() {
+    let mut connection = Connection::new(Config::default(), 1, Instant::now()).unwrap();
+    let sent = drain(&mut connection, Instant::now());
+    let length = usize::from(sent[2]);
+    let largest = sent[frame::HEADER_LEN..][..length]
+        .chunks(crate::settings::SETTING_LEN)
+        .find(|setting| setting[..2] == crate::settings::MAX_FRAME_SIZE_SETTING.to_be_bytes())
+        .unwrap();
+    assert_eq!(largest[2..], (MAX_RECEIVED_FRAME as u32).to_be_bytes());
 }

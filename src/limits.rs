@@ -6,6 +6,13 @@ use crate::frame::{DEFAULT_MAX_FRAME_SIZE, HEADER_LEN};
 /// Input an adapter keeps unparsed. One receive call parses no more, so
 /// reading further ahead would only occupy memory.
 pub const INPUT_LIMIT: usize = DEFAULT_POLL_BYTES;
+/// The largest frame a peer may send (SETTINGS_MAX_FRAME_SIZE). Many clients
+/// send content with one system call per frame: with 256 KiB instead of the
+/// initial 16 KiB, a server spends about a quarter less CPU time on their
+/// uploads. More than that saves nothing further, and other streams of the
+/// peer wait for the end of a frame. Payload is passed on as it arrives, so
+/// a larger frame takes no more memory.
+pub const MAX_RECEIVED_FRAME: usize = 256 * 1024;
 /// Output a connection keeps unsent.
 pub const OUTPUT_LIMIT: usize = 256 * 1024;
 /// Keeps ACK/RST/GOAWAY traffic possible while application output is full.
