@@ -326,7 +326,9 @@ impl Head {
             }
         };
         // Raw wire field count/size was checked before this transformation.
-        fields.combine_cookie();
+        if parts.split_cookie {
+            fields.combine_cookie();
+        }
         Ok(parts.finish(fields))
     }
 

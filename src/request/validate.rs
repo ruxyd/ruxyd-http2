@@ -26,6 +26,8 @@ pub(crate) struct HeadParts {
     regular: Option<usize>,
     content_length: Option<u64>,
     expectation: Result<bool, Error>,
+    /// There are lines to combine before [`Self::finish`].
+    pub(crate) split_cookie: bool,
 }
 
 impl HeadParts {
@@ -93,6 +95,7 @@ pub(crate) struct Validator {
     host: Option<usize>,
     content_length: Option<u64>,
     expectation: Result<bool, Error>,
+    cookies: usize,
     expect: Expect,
     scanner: Option<AuthorityScanner>,
     normalized_authority: Option<CanonicalAuthority>,
@@ -120,6 +123,7 @@ impl Validator {
             host: None,
             content_length: None,
             expectation: Ok(false),
+            cookies: 0,
             expect: Expect::default(),
             scanner: None,
             normalized_authority: None,
@@ -146,6 +150,7 @@ impl Validator {
                 regular: self.regular,
                 content_length: self.content_length,
                 expectation: self.expectation,
+                split_cookie: self.cookies > 1,
             }))),
             Err(error) => Some(Err(error)),
         }
@@ -394,6 +399,10 @@ impl Validator {
                 self.kind = match name {
                     b"content-length" => FieldKind::ContentLength,
                     b"expect" => FieldKind::Expect,
+                    b"cookie" => {
+                        self.cookies += 1;
+                        FieldKind::Other
+                    }
                     _ => FieldKind::Other,
                 };
                 self.number = 0;
@@ -805,6 +814,11 @@ mod tests {
             }
             assert_ne!(work, grant, "every nonterminal poll must advance");
         };
+        let lines = fields.iter().filter(|field| field.0 == b"cookie").count();
+        assert_eq!(parts.split_cookie, lines > 1);
+        if !parts.split_cookie {
+            return Ok(parts.finish(fields));
+        }
         let mut combine = Combining::new(fields, b"cookie", b"; ");
         loop {
             let mut work = grant;
