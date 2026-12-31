@@ -148,8 +148,7 @@ impl<W> Connection<W> {
             .expect("discard content returned once");
         stream.discard = true;
         if stream.end_drained && !stream.remote_end {
-            stream.pending_reset = Some(ErrorCode::NoError);
-            self.reset_ready.push_back(reference);
+            self.queue_reset(reference, ErrorCode::NoError);
         }
         self.queue_credit(reference);
         self.retry_control();
@@ -162,10 +161,8 @@ impl<W> Connection<W> {
         };
         let id = stream.id;
         self.reclaim(reference);
+        self.leave_queues(reference);
         if self.streams.close(reference, reason) {
-            self.credit_ready.retain(|&r| r != reference);
-            self.reset_ready.retain(|&r| r != reference);
-            self.leave_turns(reference);
             while self.history.front().is_some_and(|(_, _, since)| {
                 self.last_now.saturating_duration_since(*since) >= RESET_HISTORY_LIFETIME
             }) {
@@ -175,6 +172,28 @@ impl<W> Connection<W> {
                 self.history.pop_front();
             }
             self.history.push_back((id, reason, self.last_now));
+        }
+    }
+
+    /// Its flags say where a stream waits, so most need no search. Of many
+    /// that close in order, each is at the front.
+    fn leave_queues(&mut self, reference: StreamRef) {
+        let Some(stream) = self.streams.get(reference) else {
+            return;
+        };
+        let (credit, reset) = (stream.credit_queued, stream.pending_reset.is_some());
+        let (output, window) = (stream.waiting_output, stream.waiting_credit);
+        if credit {
+            unqueue(&mut self.credit_ready, reference);
+        }
+        if reset {
+            unqueue(&mut self.reset_ready, reference);
+        }
+        if output {
+            self.output_turns.remove(reference);
+        }
+        if window {
+            self.credit_turns.remove(reference);
         }
     }
 

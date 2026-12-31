@@ -24,6 +24,10 @@ impl Turns {
     pub(super) fn is_empty(&self) -> bool {
         self.waiting.is_empty()
     }
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> impl Iterator<Item = &StreamRef> {
+        self.waiting.iter()
+    }
     pub(super) fn settle(&mut self) {
         self.waiting.shrink_to_fit();
     }
@@ -33,10 +37,8 @@ impl Turns {
     }
     /// Visits only follow the order, so one lost to a closed waiter is made up
     /// for by keeping every remaining waiter unvisited.
-    fn remove(&mut self, reference: StreamRef) {
-        let before = self.waiting.len();
-        self.waiting.retain(|&r| r != reference);
-        if self.unvisited != 0 && self.waiting.len() != before {
+    pub(super) fn remove(&mut self, reference: StreamRef) {
+        if unqueue(&mut self.waiting, reference) && self.unvisited != 0 {
             self.retry();
         }
     }
@@ -94,10 +96,5 @@ impl<W> Connection<W> {
         }
         stream.turn = true;
         self.streams.notify_first(reference, reason);
-    }
-
-    pub(super) fn leave_turns(&mut self, reference: StreamRef) {
-        self.output_turns.remove(reference);
-        self.credit_turns.remove(reference);
     }
 }

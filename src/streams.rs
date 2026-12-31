@@ -102,6 +102,7 @@ pub(crate) struct Stream<W> {
     pub waiting_flow: bool,
     /// Its turn came and it has not asked for capacity since.
     pub turn: bool,
+    /// The reset it waits to send. Set before it is queued for that.
     pub pending_reset: Option<ErrorCode>,
     /// Protocol-error cause retained for the local error budget. It becomes
     /// a wire cleanup reset only while our receive half remains open.
@@ -110,13 +111,21 @@ pub(crate) struct Stream<W> {
     pub output_progress: Option<std::time::Instant>,
 }
 
+/// Takes a stream out of a queue it is in at most once, and says whether it was.
+pub(crate) fn unqueue(queue: &mut VecDeque<StreamRef>, reference: StreamRef) -> bool {
+    let at = queue.iter().position(|&queued| queued == reference);
+    at.is_some_and(|at| queue.remove(at).is_some())
+}
+
 pub(crate) struct Streams<W> {
     owner: u64,
     limit: usize,
     clock: u32,
     slots: Vec<Option<Stream<W>>>,
     free: Vec<usize>,
-    ids: Vec<(u32, StreamRef)>,
+    /// By ID. New streams come at the back; the oldest, which usually end
+    /// first, leave at the front.
+    ids: VecDeque<(u32, StreamRef)>,
     ready: VecDeque<StreamRef>,
     closed: VecDeque<StreamRef>,
     active: usize,
@@ -130,7 +139,7 @@ impl<W> Streams<W> {
             clock: 0,
             slots: Vec::new(),
             free: Vec::new(),
-            ids: Vec::new(),
+            ids: VecDeque::new(),
             ready: VecDeque::new(),
             closed: VecDeque::new(),
             active: 0,
@@ -147,9 +156,12 @@ impl<W> Streams<W> {
         send_window: i32,
         recv_window: ReceiveWindow,
     ) -> Result<StreamRef, ApiError> {
-        if !self.available() || self.find(id).is_some() {
+        if !self.available() {
             return Err(ApiError::InvalidState);
         }
+        let Err(position) = self.position(id) else {
+            return Err(ApiError::InvalidState);
+        };
         let generation = self.clock.checked_add(1).ok_or(ApiError::InvalidState)?;
         self.clock = generation;
         let index = self.free.pop().unwrap_or(self.slots.len());
@@ -196,20 +208,18 @@ impl<W> Streams<W> {
             index: index as u32,
             generation,
         };
-        let position = self
-            .ids
-            .binary_search_by_key(&id, |&(id, _)| id)
-            .unwrap_err();
         self.ids.insert(position, (id, reference));
         self.active += 1;
         Ok(reference)
     }
 
+    /// Where this ID is among those of the streams, or belongs.
+    fn position(&self, id: u32) -> Result<usize, usize> {
+        self.ids.binary_search_by_key(&id, |&(id, _)| id)
+    }
+
     pub(crate) fn find(&self, id: u32) -> Option<StreamRef> {
-        self.ids
-            .binary_search_by_key(&id, |&(id, _)| id)
-            .ok()
-            .map(|i| self.ids[i].1)
+        self.position(id).ok().map(|at| self.ids[at].1)
     }
 
     pub(crate) fn get(&self, reference: StreamRef) -> Option<&Stream<W>> {
@@ -318,9 +328,10 @@ impl<W> Streams<W> {
             return false;
         }
         stream.closed = Some(reason);
-        stream.queued = false;
         let leased = stream.leased;
-        self.ready.retain(|&r| r != reference);
+        if std::mem::take(&mut stream.queued) {
+            unqueue(&mut self.ready, reference);
+        }
         self.active -= 1;
         if !leased {
             self.closed.push_back(reference);
@@ -333,11 +344,8 @@ impl<W> Streams<W> {
             let stream = self.slots[reference.index as usize]
                 .take()
                 .expect("closed slot retained");
-            self.ids.remove(
-                self.ids
-                    .binary_search_by_key(&stream.id, |&(id, _)| id)
-                    .unwrap(),
-            );
+            let position = self.position(stream.id).expect("closed stream listed");
+            self.ids.remove(position);
             self.free.push(reference.index as usize);
             // A refused stream can have no host W. Iterate rather than
             // recursing once per refused stream at the concurrency limit.
@@ -466,6 +474,29 @@ mod tests {
         assert!(streams.available() && !streams.has_closed());
         streams.insert(5, 0, ReceiveWindow::default()).unwrap();
         assert_eq!((streams.active(), streams.slot_count()), (2, 2));
+    }
+
+    #[test]
+    fn streams_are_found_by_id_whatever_the_order_they_end_in() {
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]] {
+            let mut streams = Streams::new(10, 4);
+            let ids = [1, 5, 9, 11];
+            let mut references =
+                ids.map(|id| streams.insert(id, 0, ReceiveWindow::default()).unwrap());
+            for (ended, &which) in order.iter().enumerate() {
+                assert_eq!(streams.find(ids[which]), Some(references[which]));
+                streams.set_work(references[which], ());
+                assert!(streams.close(references[which], ClosedReason::Complete));
+                assert!(!streams.has_ready(), "closed streams have no turn");
+                assert_eq!(streams.take_closed().unwrap().stream, references[which]);
+                for (index, &id) in ids.iter().enumerate() {
+                    let open = !order[..=ended].contains(&index);
+                    assert_eq!(streams.find(id), open.then_some(references[index]));
+                }
+            }
+            references[0] = streams.insert(13, 0, ReceiveWindow::default()).unwrap();
+            assert!(streams.refs().eq([references[0]]));
+        }
     }
 
     #[test]

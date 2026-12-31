@@ -9,7 +9,9 @@ use crate::{
     output::{BatchId, ControlReservation, Marker, Output, OutputBatch},
     request::Head,
     settings::{self, PeerSettings, Setting},
-    streams::{BodyError, Closed, ClosedReason, ReadyReason, StreamRef, Streams, WorkLease},
+    streams::{
+        BodyError, Closed, ClosedReason, ReadyReason, StreamRef, Streams, WorkLease, unqueue,
+    },
     wire::Wire,
 };
 use std::time::Instant;
@@ -459,28 +461,23 @@ impl<W> Connection<W> {
     fn complete_marker(&mut self, marker: Marker, now: Instant) {
         match marker {
             Marker::End(reference) => {
-                let complete = if let Some(stream) =
-                    self.streams.open_mut(reference).filter(|s| !s.end_drained)
-                {
-                    stream.end_drained = true;
-                    if stream.application_request && !stream.body_failed {
-                        self.reset_balance = self.reset_balance.saturating_sub(1);
-                    }
-                    if let Some(code) = stream.cleanup_reset.filter(|_| !stream.remote_end) {
-                        stream.pending_reset = Some(code);
-                        self.reset_ready.push_back(reference);
-                    } else if !stream.remote_end && stream.discard && stream.body_error.is_none() {
-                        stream.pending_reset = Some(ErrorCode::NoError);
-                        self.reset_ready.push_back(reference);
-                    }
-                    stream.remote_end
-                        && stream.pending_reset.is_none()
-                        && stream.body_error.is_none()
-                } else {
-                    false
+                let Some(stream) = self.streams.open_mut(reference).filter(|s| !s.end_drained)
+                else {
+                    return;
                 };
-                if complete {
-                    self.complete_stream(reference);
+                stream.end_drained = true;
+                if stream.application_request && !stream.body_failed {
+                    self.reset_balance = self.reset_balance.saturating_sub(1);
+                }
+                let failed = stream.body_error.is_some();
+                if stream.remote_end {
+                    if stream.pending_reset.is_none() && !failed {
+                        self.complete_stream(reference);
+                    }
+                } else if let Some(code) = stream.cleanup_reset {
+                    self.queue_reset(reference, code);
+                } else if stream.discard && !failed {
+                    self.queue_reset(reference, ErrorCode::NoError);
                 }
             }
             Marker::DrainPing(payload) => {

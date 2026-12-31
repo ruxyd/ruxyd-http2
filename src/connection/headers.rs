@@ -153,7 +153,7 @@ impl<W> Connection<W> {
         if !skip
             && matches!(
                 validating.verdict,
-                Some(Ok(crate::request::Validated::Head(_)))
+                Some(Ok(crate::request::Validated::Head(parts))) if parts.split_cookie
             )
             && !validating.combined
         {

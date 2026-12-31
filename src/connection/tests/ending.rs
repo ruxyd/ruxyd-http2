@@ -136,3 +136,36 @@ fn failing_a_pending_frame_releases_its_mandatory_goaway_reservation() {
     );
     assert!(connection.pending.as_ref().unwrap().reservation.is_none());
 }
+
+#[test]
+fn a_closed_stream_leaves_every_queue_and_the_others_keep_their_places() {
+    let now = Instant::now();
+    let (mut connection, mut host) = setup(Config::default(), now);
+    for id in [1, 3, 5, 7] {
+        feed(&mut connection, &head(id, false, None), now, &mut host);
+    }
+    let streams = host.requests.clone();
+    for &reference in &streams {
+        // Twice: a stream has one place in a queue.
+        for code in [ErrorCode::Cancel, ErrorCode::NoError] {
+            connection.queue_credit(reference);
+            connection.queue_reset(reference, code);
+            connection.wait_output(reference);
+            connection.wait_credit(reference);
+        }
+    }
+    let mut left = streams.clone();
+    for which in [2, 0, 1, 0] {
+        assert!(connection.credit_ready.iter().eq(&left));
+        assert!(connection.reset_ready.iter().eq(&left));
+        assert!(connection.output_turns.waiting().eq(&left));
+        assert!(connection.credit_turns.waiting().eq(&left));
+        connection.close_stream(left.remove(which), ClosedReason::Aborted);
+    }
+    assert!(connection.credit_ready.is_empty() && connection.reset_ready.is_empty());
+    assert!(connection.output_turns.is_empty() && connection.credit_turns.is_empty());
+    assert!(!connection.has_ready_work());
+    let closed: Vec<_> =
+        std::iter::from_fn(|| connection.take_closed().map(|c| c.stream)).collect();
+    assert_eq!(closed, [2, 0, 3, 1].map(|index| streams[index]));
+}
