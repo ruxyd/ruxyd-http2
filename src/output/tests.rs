@@ -866,3 +866,142 @@ fn a_host_buffer_is_taken_only_with_a_batch() {
     assert_eq!(batch.wire.to_vec(), [7; 20]);
     assert_eq!((batch.wire.capacity(), spare.capacity()), (4096, 0));
 }
+
+/// xorshift64*: the same cases in every run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, count: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % count as u64) as usize
+    }
+}
+
+#[test]
+fn a_batch_takes_what_a_search_from_the_front_for_each_group_would_find() {
+    const STREAMS: usize = 5;
+    let mut random = Random(7);
+    let mut behind_blocked = 0;
+    for _ in 0..3000 {
+        let mut output = Output::new(7);
+        // Each group as its stream and length: a section or, unless empty, DATA.
+        let mut queue = Vec::new();
+        for _ in 0..random.below(24) {
+            let stream = random.below(STREAMS);
+            let length = random.below(6);
+            let id = 2 * stream as u32 + 1;
+            if length == 0 {
+                assert!(output.section(id, &[0x88], false, 16, false, None));
+            } else {
+                let content = Bytes::from(vec![id as u8; length]);
+                assert!(queue_data(&mut output, id, content, false, None));
+            }
+            queue.push((stream, length));
+        }
+        let mut windows = [(); STREAMS].map(|()| random.below(12));
+        let mut connection = random.below(40);
+        let (stream_windows, connection_window) = (windows, connection);
+        let queued = output.queued_data.clone();
+        let total = output.queued_data_total;
+
+        let mut expected = Vec::new();
+        loop {
+            let mut blocked = Vec::new();
+            let next = queue.iter().position(|&(stream, length)| {
+                if length != 0 && windows[stream].min(connection) == 0 {
+                    blocked.push(stream);
+                }
+                !blocked.contains(&stream)
+            });
+            let Some(at) = next else { break };
+            behind_blocked += usize::from(at != 0);
+            let (stream, length) = queue.remove(at);
+            let sent = length.min(windows[stream]).min(connection);
+            windows[stream] -= sent;
+            connection -= sent;
+            let kind = if length == 0 {
+                frame::HEADERS
+            } else {
+                frame::DATA
+            };
+            expected.push((kind, 2 * stream as u32 + 1, sent.max(1)));
+            if sent != length {
+                queue.insert(at, (stream, length - sent));
+                break;
+            }
+        }
+
+        // What the peer's windows allow, as `Connection::wire_credit` has it.
+        let batch = output.take_with_credit(usize::MAX, &mut Wire::default(), |id, all, own| {
+            let stream = stream_windows[(id / 2) as usize]
+                - (queued[&id] - own).min(stream_windows[(id / 2) as usize]);
+            stream.min(connection_window - (total - all).min(connection_window))
+        });
+        let wire = batch.map_or(Vec::new(), |batch| batch.wire.to_vec());
+        let (headers, _) = fragments(&wire);
+        let sent: Vec<_> = headers
+            .iter()
+            .map(|h| (h.kind, h.stream_id, h.length))
+            .collect();
+        assert_eq!(sent, expected);
+        let left: Vec<_> = output
+            .ordinary
+            .iter()
+            .map(|group| (group.stream_id.unwrap() as usize / 2, group.data_bytes))
+            .collect();
+        assert_eq!(left, queue);
+        accounted(&output);
+    }
+    assert!(behind_blocked > 1000, "{behind_blocked}");
+}
+
+#[test]
+fn one_byte_windows_copy_the_rest_of_a_frame_at_most_once() {
+    let mut output = Output::new(7);
+    let next = |output: &mut Output| {
+        let batch = output
+            .take_with_credit(100, &mut Wire::default(), |_, _, _| 1)
+            .unwrap();
+        let (_, payload) = fragments(&batch.wire.to_vec());
+        output.drained(batch.id, batch.wire.len()).unwrap();
+        payload
+    };
+    // Large enough to share the producer's buffer, until some of it is sent.
+    let content: Vec<u8> = (0..SHARED_PAYLOAD_MIN + 2)
+        .map(|n| (n % 251) as u8)
+        .collect();
+    let source = Bytes::copy_from_slice(&content);
+    assert!(queue_data(&mut output, 1, source.clone(), true, None));
+    let mut storage = source.as_ptr();
+    for (index, &byte) in content.iter().enumerate().take(20) {
+        assert_eq!(next(&mut output), [byte]);
+        let rest = &output.ordinary[0].payload;
+        assert_eq!(rest, &content[index + 1..]);
+        let shared = rest.len() >= SHARED_PAYLOAD_MIN;
+        assert_eq!(source.is_unique(), !shared);
+        if source.is_unique() && storage == source.as_ptr() {
+            storage = rest.as_ptr().wrapping_sub(index + 1);
+        }
+        assert_eq!(rest.as_ptr(), storage.wrapping_add(index + 1));
+        accounted(&output);
+    }
+    output.discard_stream(1);
+    // A small frame was copied when it was queued, and is not again.
+    assert!(queue_data(&mut output, 3, source.slice(..100), true, None));
+    let storage = output.ordinary[0]
+        .bytes
+        .as_ptr()
+        .wrapping_add(frame::HEADER_LEN);
+    for (index, &byte) in content.iter().enumerate().take(99) {
+        assert_eq!(next(&mut output), [byte]);
+        assert_eq!(
+            output.ordinary[0].payload.as_ptr(),
+            storage.wrapping_add(index + 1)
+        );
+        accounted(&output);
+    }
+    assert_eq!(next(&mut output), [content[99]]);
+    assert!(!output.pending());
+}

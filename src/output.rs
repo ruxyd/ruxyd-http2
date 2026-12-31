@@ -6,7 +6,7 @@
 //! until their wire unit ends. Unstarted stream output can be discarded
 //! without completing markers.
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Range,
@@ -82,7 +82,9 @@ struct Section {
     encoder_update: bool,
 }
 
-#[derive(Debug)]
+/// The default, without a frame, is the empty place of a group that a batch
+/// took from between others.
+#[derive(Debug, Default)]
 struct Group {
     serial: u64,
     /// Frame headers with their content, except a shared DATA payload.
@@ -94,7 +96,6 @@ struct Group {
     marker: Option<Marker>,
     stream_id: Option<u32>,
     data_bytes: usize,
-    is_data: bool,
     section: Option<Section>,
     advertisement: Option<AdvertisementId>,
     /// Space for a bounded wire transformation: an absent HPACK table
@@ -108,6 +109,17 @@ struct Group {
     refill_held: usize,
     ping_ack: bool,
     initial_settings: bool,
+}
+
+/// Where a batch looks for its next group. No window grows while a batch is
+/// gathered, so a blocked stream stays blocked and no group is visited twice.
+#[derive(Default)]
+struct Scan {
+    /// Earlier groups are blocked, or were taken.
+    at: usize,
+    blocked: BTreeSet<u32>,
+    /// Some groups were taken from between others.
+    gaps: bool,
 }
 
 #[derive(Debug)]
@@ -262,6 +274,53 @@ fn section_wire(
 impl Group {
     fn wire_len(&self) -> usize {
         self.bytes.len() + self.payload.len()
+    }
+
+    /// How much of that [`Self::append_to`] copies.
+    fn copied_len(&self) -> usize {
+        let shared = self.payload.len() >= SHARED_PAYLOAD_MIN;
+        self.wire_len() - if shared { self.payload.len() } else { 0 }
+    }
+
+    /// Takes `prefix` content bytes from the front of a DATA frame, as an
+    /// already charged frame of their own: of the reserve for this split, the
+    /// descriptor and the header are this frame's.
+    fn split(&mut self, prefix: usize) -> Group {
+        assert!(prefix != 0 && prefix < self.data_bytes);
+        assert_eq!(
+            (self.spare_bytes, self.spare_frames),
+            (DATA_SPLIT_BYTES, DATA_SPLIT_FRAMES)
+        );
+        let mut header = Header::decode(self.bytes[..frame::HEADER_LEN].try_into().unwrap());
+        if self.payload.is_empty() {
+            // The frame itself becomes the storage of its content.
+            self.payload = std::mem::take(&mut self.bytes).into();
+            self.payload.advance(frame::HEADER_LEN);
+        }
+        let flags = header.flags & !frame::END_STREAM;
+        let (bytes, payload) = data_wire(header.stream_id, flags, &self.payload, 0..prefix);
+        let shared = self.payload.len() >= SHARED_PAYLOAD_MIN;
+        self.payload.advance(prefix);
+        if shared && self.payload.len() < SHARED_PAYLOAD_MIN {
+            // So little does not keep the producer's buffer alive. This is
+            // the only copy: a small rest is in a storage of its own.
+            self.payload = Bytes::copy_from_slice(&self.payload);
+        }
+        self.data_bytes -= prefix;
+        header.length = self.data_bytes;
+        self.bytes.clear();
+        self.bytes.extend_from_slice(&header.encode());
+        self.spare_bytes = 0;
+        self.spare_frames = 0;
+        Group {
+            bytes,
+            payload,
+            frames: 1,
+            stream_id: self.stream_id,
+            data_bytes: prefix,
+            refill: Some(self.serial),
+            ..Group::default()
+        }
     }
 
     /// Append `n` wire bytes from the cursor and advance it.
@@ -435,23 +494,10 @@ impl Output {
     ) -> bool {
         self.queue(
             Group {
-                serial: 0,
                 bytes,
-                payload: Bytes::new(),
-                cursor: 0,
                 frames,
                 marker,
-                stream_id: None,
-                data_bytes: 0,
-                is_data: false,
-                section: None,
-                advertisement: None,
-                spare_bytes: 0,
-                spare_frames: 0,
-                refill: None,
-                refill_held: 0,
-                ping_ack: false,
-                initial_settings: false,
+                ..Group::default()
             },
             control,
         )
@@ -487,23 +533,15 @@ impl Output {
         let (bytes, payload) = data_wire(stream_id, flags, content, range);
         self.queue(
             Group {
-                serial: 0,
                 bytes,
                 payload,
-                cursor: 0,
                 frames: 1,
                 marker,
                 stream_id: Some(stream_id),
                 data_bytes,
-                is_data: true,
-                section: None,
-                advertisement: None,
                 spare_bytes,
                 spare_frames,
-                refill: None,
-                refill_held: 0,
-                ping_ack: false,
-                initial_settings: false,
+                ..Group::default()
             },
             false,
         )
@@ -574,21 +612,11 @@ impl Output {
         bytes.extend_from_slice(payload);
         self.queue(
             Group {
-                serial: 0,
                 bytes,
-                payload: Bytes::new(),
-                cursor: 0,
                 frames: 1,
                 marker,
                 stream_id: (stream_id != 0).then_some(stream_id),
-                data_bytes: 0,
-                is_data: false,
-                section: None,
                 advertisement,
-                spare_bytes: 0,
-                spare_frames: 0,
-                refill: None,
-                refill_held: 0,
                 ping_ack: kind == frame::PING && flags & frame::ACK != 0,
                 initial_settings: kind == frame::SETTINGS
                     && flags & frame::ACK == 0
@@ -596,6 +624,7 @@ impl Output {
                     && self.control.is_empty()
                     && self.ping_acks.is_empty()
                     && self.ordinary.is_empty(),
+                ..Group::default()
             },
             control,
         )
@@ -644,27 +673,18 @@ impl Output {
         let wire = section_wire(stream_id, block, end_stream, max_frame_size);
         self.queue(
             Group {
-                serial: 0,
                 spare_bytes: charge_bytes - wire.len(),
                 spare_frames: charge_frames - frames,
-                refill: None,
-                refill_held: 0,
                 bytes: wire,
-                payload: Bytes::new(),
-                cursor: 0,
                 frames,
                 marker,
                 stream_id: Some(stream_id),
-                data_bytes: 0,
-                is_data: false,
                 section: Some(Section {
                     max_frame_size,
                     end_stream,
                     encoder_update,
                 }),
-                advertisement: None,
-                ping_ack: false,
-                initial_settings: false,
+                ..Group::default()
             },
             false,
         )
@@ -784,25 +804,26 @@ impl Output {
     /// Select the first runnable stream without letting its later groups
     /// overtake a flow-blocked DATA frame. Queued credit counts are passed
     /// to the connection so the closure borrows no part of this Output.
+    ///
+    /// The scan stops at the group; the result is how much DATA it may send.
     fn runnable(
         &self,
+        scan: &mut Scan,
         credit: &mut impl FnMut(u32, usize, usize) -> usize,
-    ) -> Option<(usize, usize)> {
-        let mut blocked = BTreeSet::new();
-        for (index, group) in self.ordinary.iter().enumerate() {
-            if group.stream_id.is_some_and(|id| blocked.contains(&id)) {
-                continue;
-            }
-            if group.is_data && group.data_bytes != 0 {
-                let id = group.stream_id.unwrap();
-                let allowed = credit(id, self.queued_data_total, self.queued_data_bytes(Some(id)));
-                if allowed == 0 {
-                    blocked.insert(id);
-                    continue;
+    ) -> Option<usize> {
+        for group in self.ordinary.range(scan.at..) {
+            if !group.stream_id.is_some_and(|id| scan.blocked.contains(&id)) {
+                if group.data_bytes == 0 {
+                    return Some(0);
                 }
-                return Some((index, allowed.min(group.data_bytes)));
+                let id = group.stream_id.expect("DATA has a stream");
+                let allowed = credit(id, self.queued_data_total, self.queued_data_bytes(Some(id)));
+                if allowed != 0 {
+                    return Some(allowed.min(group.data_bytes));
+                }
+                scan.blocked.insert(id);
             }
-            return Some((index, group.data_bytes));
+            scan.at += 1;
         }
         None
     }
@@ -815,56 +836,7 @@ impl Output {
             || self.in_flight.is_some()
             || !self.control.is_empty()
             || !self.ping_acks.is_empty()
-            || self.runnable(&mut credit).is_some()
-    }
-
-    /// Return one already charged prefix and leave its accepted suffix in
-    /// place. Before splitting, one DATA frame plus its spare descriptor
-    /// become two frames; its spare header becomes the suffix header.
-    fn split_data(&mut self, mut tail: Group, at: usize, prefix: usize) -> Group {
-        assert!(tail.is_data && prefix != 0 && prefix < tail.data_bytes);
-        assert_eq!(
-            (tail.spare_bytes, tail.spare_frames),
-            (DATA_SPLIT_BYTES, DATA_SPLIT_FRAMES)
-        );
-        let old = Header::decode(tail.bytes[..frame::HEADER_LEN].try_into().unwrap());
-        let content = if tail.payload.is_empty() {
-            Bytes::copy_from_slice(&tail.bytes[frame::HEADER_LEN..])
-        } else {
-            std::mem::take(&mut tail.payload)
-        };
-        let (first, payload) = data_wire(
-            old.stream_id,
-            old.flags & !frame::END_STREAM,
-            &content,
-            0..prefix,
-        );
-        (tail.bytes, tail.payload) =
-            data_wire(old.stream_id, old.flags, &content, prefix..content.len());
-        tail.data_bytes -= prefix;
-        tail.spare_bytes = 0;
-        tail.spare_frames = 0;
-        let target = tail.serial;
-        self.ordinary.insert(at, tail);
-        Group {
-            serial: 0,
-            bytes: first,
-            payload,
-            cursor: 0,
-            frames: 1,
-            marker: None,
-            stream_id: Some(old.stream_id),
-            data_bytes: prefix,
-            is_data: true,
-            section: None,
-            advertisement: None,
-            spare_bytes: 0,
-            spare_frames: 0,
-            refill: Some(target),
-            refill_held: 0,
-            ping_ack: false,
-            initial_settings: false,
-        }
+            || self.runnable(&mut Scan::default(), &mut credit).is_some()
     }
 
     #[cfg(test)]
@@ -886,13 +858,14 @@ impl Output {
         let mut segments = std::mem::take(&mut self.spare_segments);
         if wire.capacity() < max_bytes.min(self.charged_bytes) {
             let queued = self.current.iter().chain(&self.ordinary);
-            let copied: usize = queued.map(|group| group.bytes.len()).sum();
+            let copied: usize = queued.map(Group::copied_len).sum();
             wire.reserve(copied.min(max_bytes));
         }
+        let mut scan = Scan::default();
         while wire.len() < max_bytes {
             let mut split = false;
             if self.current.is_none() {
-                let Some(selected) = self.select(&mut credit) else {
+                let Some(selected) = self.select(&mut scan, &mut credit) else {
                     break;
                 };
                 split = selected;
@@ -903,6 +876,9 @@ impl Output {
             if split {
                 break;
             }
+        }
+        if scan.gaps {
+            self.ordinary.retain(|group| group.frames != 0);
         }
         if segments.is_empty() {
             self.spare_segments = segments;
@@ -923,7 +899,11 @@ impl Output {
     }
 
     /// Make the next runnable group current; true if credit split its DATA.
-    fn select(&mut self, credit: &mut impl FnMut(u32, usize, usize) -> usize) -> Option<bool> {
+    fn select(
+        &mut self,
+        scan: &mut Scan,
+        credit: &mut impl FnMut(u32, usize, usize) -> usize,
+    ) -> Option<bool> {
         // Preserve the mandatory server preface, then favor PING ACK;
         // started DATA/HEADERS groups remain indivisible until complete.
         let control = if self.control.front().is_some_and(|g| g.initial_settings) {
@@ -938,16 +918,21 @@ impl Output {
             self.current_ordinary = false;
             return Some(false);
         }
-        let mut split = false;
-        let (at, allowed) = self.runnable(credit)?;
-        let mut group = self.ordinary.remove(at).unwrap();
-        if group.is_data && group.data_bytes != 0 {
-            let consumed = allowed.min(group.data_bytes);
-            self.remove_queued_data(group.stream_id.unwrap(), consumed);
-            if consumed < group.data_bytes {
-                group = self.split_data(group, at, consumed);
-                split = true;
-            }
+        let allowed = self.runnable(scan, credit)?;
+        let next = &mut self.ordinary[scan.at];
+        let split = allowed < next.data_bytes;
+        let mut group = if split {
+            next.split(allowed)
+        } else if scan.at == 0 {
+            self.ordinary.pop_front().expect("the runnable group")
+        } else {
+            // Closing the gap here would move the others for every group.
+            scan.gaps = true;
+            scan.at += 1;
+            std::mem::take(next)
+        };
+        if group.data_bytes != 0 {
+            self.remove_queued_data(group.stream_id.unwrap(), group.data_bytes);
         }
         if group.section.is_some() && self.encoder_update_required {
             Self::insert_encoder_update(&mut group);
