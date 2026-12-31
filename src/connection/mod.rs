@@ -210,7 +210,6 @@ pub struct Connection<W> {
     reset_ready: std::collections::VecDeque<StreamRef>,
     output_turns: turns::Turns,
     credit_turns: turns::Turns,
-    history: std::collections::VecDeque<(u32, ClosedReason, Instant)>,
 }
 
 struct Drain {
@@ -305,7 +304,6 @@ impl<W> Connection<W> {
             reset_ready: std::collections::VecDeque::new(),
             output_turns: turns::Turns::default(),
             credit_turns: turns::Turns::default(),
-            history: std::collections::VecDeque::new(),
         })
     }
 

@@ -475,33 +475,30 @@ fn cookie_combination_copies_only_the_granted_arena_prefix_and_ors_sensitivity()
 }
 
 #[test]
-fn dynamic_candidate_relocation_is_preflighted_before_consuming_its_string_byte() {
-    let body = vec![b'x'; 512];
-    let wire = raw_literal(b"small-table-candidate", &body, true);
-    let mut decoder = Decoder::new(4096);
-    decoder.begin_section(limits()).unwrap();
-    let mut used = 0;
-    let mut relocation_pause = false;
-    while used < wire.len() {
-        let mut work = 17;
-        let count = decoder.decode_budgeted(&wire[used..], &mut work).unwrap();
-        if count != 0 {
-            used += count;
-            continue;
+fn a_table_candidate_never_moves_while_its_string_arrives() {
+    // Codes of five bits are the shortest: such a string grows most.
+    let body = vec![b'a'; 512];
+    let compressed = [0x18, 0xc6, 0x31, 0x8c, 0x63].repeat(body.len() / 8);
+    for (encoded, flag) in [(&body, 0), (&compressed, 0x80)] {
+        let name = b"small-table-candidate";
+        let mut wire = vec![0x40];
+        plain_integer(name.len(), 7, 0, &mut wire);
+        wire.extend_from_slice(name);
+        plain_integer(encoded.len(), 7, flag, &mut wire);
+        wire.extend_from_slice(encoded);
+        let mut decoder = Decoder::new(4096);
+        decoder.begin_section(limits()).unwrap();
+        let mut place = None;
+        for byte in &wire {
+            assert_eq!(decoder.decode_budgeted(&[*byte], &mut 17).unwrap(), 1);
+            if let Some(value) = decoder.open_value().filter(|value| !value.is_empty()) {
+                assert_eq!(*place.get_or_insert(value.as_ptr()), value.as_ptr());
+            }
         }
-        assert_eq!(
-            work, 17,
-            "a deferred step must leave budget/state untouched"
-        );
-        relocation_pause = true;
-        let count = decoder.decode_budgeted(&wire[used..], &mut 8192).unwrap();
-        assert!(count != 0);
-        used += count;
+        let decoded = decoder.finish_section().unwrap();
+        assert_eq!(decoded.fields.get(0).1, body);
+        assert_eq!(decoder.dynamic_table_len(), 1);
     }
-    assert!(relocation_pause);
-    let decoded = decoder.finish_section().unwrap();
-    assert_eq!(decoded.fields.get(0).1, body);
-    assert_eq!(decoder.dynamic_table_len(), 1);
 }
 
 #[test]

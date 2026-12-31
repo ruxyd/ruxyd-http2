@@ -129,6 +129,8 @@ pub(crate) struct Streams<W> {
     ready: VecDeque<StreamRef>,
     closed: VecDeque<StreamRef>,
     active: usize,
+    /// Streams whose work is with the caller.
+    leases: usize,
 }
 
 impl<W> Streams<W> {
@@ -143,6 +145,7 @@ impl<W> Streams<W> {
             ready: VecDeque::new(),
             closed: VecDeque::new(),
             active: 0,
+            leases: 0,
         }
     }
 
@@ -288,13 +291,15 @@ impl<W> Streams<W> {
                 continue;
             };
             stream.leased = true;
-            return Some(WorkLease {
+            let lease = WorkLease {
                 owner,
                 stream: reference,
                 work,
                 ready: std::mem::take(&mut stream.ready),
                 body_error: stream.body_error.take(),
-            });
+            };
+            self.leases += 1;
+            return Some(lease);
         }
         None
     }
@@ -317,6 +322,7 @@ impl<W> Streams<W> {
             stream.queued = true;
             self.ready.push_back(lease.stream);
         }
+        self.leases -= 1;
         Ok(())
     }
 
@@ -379,7 +385,7 @@ impl<W> Streams<W> {
         })
     }
     pub(crate) fn has_leases(&self) -> bool {
-        self.slots.iter().flatten().any(|s| s.leased)
+        self.leases != 0
     }
 
     pub(crate) fn has_ready(&self) -> bool {

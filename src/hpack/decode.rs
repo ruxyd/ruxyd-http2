@@ -145,6 +145,33 @@ impl Section {
         });
         Ok(())
     }
+    /// Room for a string of `encoded` octets that may enter the table, which
+    /// bounds it: the string then never moves while it arrives.
+    fn expect_string(
+        &mut self,
+        part: Part,
+        encoded: usize,
+        compressed: bool,
+        table_capacity: usize,
+    ) {
+        /// What the last octet of a compressed string may add.
+        const LAST: usize = 2;
+        let Some(field) = self.building.as_mut().filter(|field| field.keep_table) else {
+            return;
+        };
+        // The shortest Huffman code has 5 bits.
+        let length = if compressed {
+            encoded.saturating_mul(8) / 5
+        } else {
+            encoded
+        };
+        let room = table_capacity.saturating_sub(FIELD_OVERHEAD + field.length);
+        match part {
+            Part::Name => &mut field.name,
+            Part::Value => &mut field.value,
+        }
+        .reserve_exact(length.min(room).saturating_add(LAST));
+    }
     fn append(
         &mut self,
         part: Part,
@@ -222,6 +249,11 @@ impl Decoder {
             state: State::Representation,
             failure: None,
         }
+    }
+    /// The value so far of the field that arrives, if it may enter the table.
+    #[cfg(test)]
+    pub(super) fn open_value(&self) -> Option<&[u8]> {
+        Some(&self.section.as_ref()?.building.as_ref()?.value)
     }
     pub fn begin_section(&mut self, limits: DecodeLimits) -> Result<(), DecodeError> {
         if let Some(error) = self.failure {
@@ -318,31 +350,14 @@ impl Decoder {
     }
 
     /// How many of the next octets only extend the open string: the octet
-    /// that completes it, and one whose table candidate would relocate, take
-    /// the single step with its own charge.
+    /// that completes it takes the single step with its own charge.
     fn string_run(&self, fragment: &[u8], work: &usize) -> usize {
-        let State::String {
-            part, remaining, ..
-        } = &self.state
-        else {
+        let State::String { remaining, .. } = &self.state else {
             return 0;
         };
-        let room = self
-            .section
-            .as_ref()
-            .and_then(|section| section.building.as_ref())
-            .filter(|field| field.keep_table)
-            .map_or(usize::MAX, |field| {
-                let bytes = match part {
-                    Part::Name => &field.name,
-                    Part::Value => &field.value,
-                };
-                (bytes.capacity() - bytes.len()) / 2
-            });
         (remaining - 1)
             .min(fragment.len())
             .min(*work / STRING_STEP_WORK)
-            .min(room)
             .min(STRING_RUN)
     }
 
@@ -384,28 +399,6 @@ impl Decoder {
             .and_then(|section| section.building.as_ref())
             .filter(|field| field.insert)
             .map_or(0, |_| self.table.len())
-    }
-
-    fn string_work(&self, part: Part) -> usize {
-        let relocation = self
-            .section
-            .as_ref()
-            .and_then(|section| section.building.as_ref())
-            .filter(|field| field.keep_table)
-            .map_or(0, |field| {
-                let bytes = match part {
-                    Part::Name => &field.name,
-                    Part::Value => &field.value,
-                };
-                // One Huffman input octet can emit two bytes. Charge a
-                // possible candidate-buffer relocation before mutation too.
-                if bytes.capacity() - bytes.len() < 2 {
-                    bytes.len()
-                } else {
-                    0
-                }
-            });
-        STRING_STEP_WORK.saturating_add(relocation)
     }
 
     fn integer_work(&self, value: u64, target: Target) -> usize {
@@ -467,11 +460,9 @@ impl Decoder {
                 remaining: 1,
                 ..
             } => {
-                return self
-                    .string_work(Part::Value)
-                    .saturating_add(self.completion_work());
+                return STRING_STEP_WORK.saturating_add(self.completion_work());
             }
-            State::String { part, .. } => return self.string_work(part),
+            State::String { .. } => return STRING_STEP_WORK,
             _ => 0,
         };
         1usize.saturating_add(extra)
@@ -665,6 +656,10 @@ impl Decoder {
                 if remaining == 0 {
                     self.string_complete(part)
                 } else {
+                    self.section
+                        .as_mut()
+                        .expect("string within a section")
+                        .expect_string(part, remaining, compressed, self.table.capacity());
                     self.state = State::String {
                         part,
                         remaining,

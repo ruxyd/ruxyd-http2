@@ -739,11 +739,9 @@ impl Output {
     /// and in-flight frame/section prefixes must finish on the wire.
     pub(crate) fn discard_stream(&mut self, stream_id: u32) -> Discarded {
         let mut result = Discarded::default();
-        let mut kept = VecDeque::with_capacity(self.ordinary.len());
-        while let Some(group) = self.ordinary.pop_front() {
+        self.ordinary.retain_mut(|group| {
             if group.stream_id != Some(stream_id) {
-                kept.push_back(group);
-                continue;
+                return true;
             }
             let bytes = group.wire_len() + group.spare_bytes;
             let frames = group.frames + group.spare_frames;
@@ -756,8 +754,8 @@ impl Output {
             if let Some(id) = group.advertisement {
                 result.advertisements.push(id);
             }
-        }
-        self.ordinary = kept;
+            false
+        });
         self.remove_queued_data(stream_id, result.data_bytes);
         if self.encoder_update_required && !self.ordinary.iter().any(|g| g.section.is_some()) {
             self.encoder_update_required = false;

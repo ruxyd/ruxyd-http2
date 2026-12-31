@@ -51,10 +51,11 @@ pub const DEFAULT_POLL_OPERATIONS: usize = 8192;
 const MAX_HPACK_STEP: usize =
     1 + 2 * (crate::settings::DEFAULT_HEADER_TABLE_SIZE as usize - crate::hpack::FIELD_OVERHEAD);
 const _: () = assert!(DEFAULT_POLL_OPERATIONS >= MAX_HPACK_STEP);
-/// Bounded recent reset history; eviction is never proof of peer receipt.
 /// Local malformed-stream resets are independent of peer rapid-reset R3.
 pub const MAX_LOCAL_ERROR_RESETS: usize = 1024;
+#[deprecated(note = "the engine keeps no history of resets")]
 pub const RESET_HISTORY_LIMIT: usize = 32;
+#[deprecated(note = "the engine keeps no history of resets")]
 pub const RESET_HISTORY_LIFETIME: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long a drain waits for the ACK of its PING. It is there to let one
 /// round trip pass, and a peer that sleeps must not hold up a shutdown.

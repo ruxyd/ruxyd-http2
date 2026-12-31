@@ -1,5 +1,4 @@
-//! Shared close/credit/ready rules. A reset history entry is bounded memory,
-//! never evidence that the peer has observed a reset.
+//! Shared close/credit/ready rules.
 use super::*;
 
 impl<W> Connection<W> {
@@ -156,23 +155,12 @@ impl<W> Connection<W> {
     }
 
     pub(super) fn close_stream(&mut self, reference: StreamRef, reason: ClosedReason) {
-        let Some(stream) = self.streams.open(reference) else {
+        if self.streams.open(reference).is_none() {
             return;
-        };
-        let id = stream.id;
+        }
         self.reclaim(reference);
         self.leave_queues(reference);
-        if self.streams.close(reference, reason) {
-            while self.history.front().is_some_and(|(_, _, since)| {
-                self.last_now.saturating_duration_since(*since) >= RESET_HISTORY_LIFETIME
-            }) {
-                self.history.pop_front();
-            }
-            if self.history.len() == RESET_HISTORY_LIMIT {
-                self.history.pop_front();
-            }
-            self.history.push_back((id, reason, self.last_now));
-        }
+        self.streams.close(reference, reason);
     }
 
     /// Its flags say where a stream waits, so most need no search. Of many
@@ -259,7 +247,6 @@ impl<W> Connection<W> {
     pub fn settle(&mut self) {
         if self.is_idle() {
             self.streams.settle();
-            self.history.shrink_to_fit();
             self.credit_ready.shrink_to_fit();
             self.reset_ready.shrink_to_fit();
             self.output_turns.settle();
