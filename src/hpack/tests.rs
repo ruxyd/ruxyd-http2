@@ -474,6 +474,36 @@ fn cookie_combination_copies_only_the_granted_arena_prefix_and_ors_sensitivity()
     assert_eq!(fields.get(1).1, [first.as_slice(), b"; ", &second].concat());
 }
 
+/// An empty line has no cookie. Joined like the others it would leave a value
+/// that ends in white space, which RFC 9113 section 8.2.1 calls malformed.
+#[test]
+fn empty_cookie_lines_add_nothing() {
+    for (lines, expected) in [
+        (&["a=1", ""][..], "a=1"),
+        (&["", "a=1"], "a=1"),
+        (&["a=1", "", "", "b=2", ""], "a=1; b=2"),
+        (&["", ""], ""),
+    ] {
+        for step in [1, usize::MAX] {
+            let last = lines.len() - 1;
+            let fields = Fields::try_from_iter(lines.iter().enumerate().map(|(i, value)| Field {
+                name: b"cookie",
+                value: value.as_bytes(),
+                sensitive: i == last,
+            }));
+            let mut combining = super::Combining::new(fields.unwrap(), b"cookie", b"; ");
+            let fields = loop {
+                if let Some(fields) = combining.poll(&mut step.clone()) {
+                    break fields;
+                }
+            };
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields.get(0).1, expected.as_bytes(), "{lines:?}");
+            assert!(fields.is_sensitive(0), "{lines:?}");
+        }
+    }
+}
+
 #[test]
 fn a_table_candidate_never_moves_while_its_string_arrives() {
     // Codes of five bits are the shortest: such a string grows most.

@@ -135,8 +135,9 @@ struct InFlight {
 #[derive(Debug)]
 struct Segment {
     remaining: usize,
-    /// Response payload, as opposed to headers, control or an empty END.
-    payload: bool,
+    /// Response content of the whole group; headers, control and an empty END
+    /// have none.
+    content: usize,
     frames: usize,
     marker: Option<Marker>,
     ordinary: bool,
@@ -150,8 +151,8 @@ struct Segment {
 pub(crate) struct Drained {
     pub stream_id: Option<u32>,
     pub marker: Option<Marker>,
-    /// A DATA frame with payload has completely left the server.
-    pub data_sent: bool,
+    /// The content of a DATA frame that has completely left the server.
+    pub data: usize,
 }
 
 #[derive(Debug, Default)]
@@ -960,7 +961,7 @@ impl Output {
         let finished = group.cursor + n == group.wire_len();
         let segment = Segment {
             remaining: n,
-            payload: group.data_bytes != 0,
+            content: group.data_bytes,
             frames: if finished { group.frames } else { 0 },
             marker: group.marker.filter(|_| finished),
             ordinary: self.current_ordinary,
@@ -1024,7 +1025,7 @@ impl Output {
             return Some(Drained {
                 stream_id,
                 marker: None,
-                data_sent: false,
+                data: 0,
             });
         }
         let segment = flight.segments.pop_front().unwrap();
@@ -1040,7 +1041,10 @@ impl Output {
         Some(Drained {
             stream_id,
             marker: segment.marker,
-            data_sent: segment.payload && segment.frames != 0,
+            data: match segment.frames {
+                0 => 0,
+                _ => segment.content,
+            },
         })
     }
 

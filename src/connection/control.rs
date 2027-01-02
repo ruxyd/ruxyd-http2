@@ -54,7 +54,6 @@ impl<W> Connection<W> {
             f.setting_cursor += settings::SETTING_LEN;
             match self.peer.apply(Setting::decode(raw)) {
                 Ok(change) => {
-                    f.changed |= change.changed;
                     f.table_changed |= change.header_table_size_changed;
                     f.window_delta = change.initial_window_delta;
                     if f.window_delta != 0 {
@@ -185,14 +184,14 @@ impl<W> Connection<W> {
                 // before the host's reserved production credit reaches zero.
                 // Queued DATA already holds connection credit.
                 if queued != 0 && before <= 0 && before + i64::from(n) > 0 {
-                    f.progress = true;
+                    f.returns = 1;
                 }
                 if stream.waiting_flow && !stream.local_end && stream.send_window.available() != 0 {
                     stream.waiting_flow = false;
                     self.streams.notify(reference, ReadyReason::FLOW);
                     if self.send_window.available() != 0 {
                         f.flow_resumed = true;
-                        f.progress |= self.output.data_room() != 0;
+                        f.returns |= usize::from(self.output.data_room() != 0);
                     }
                 }
                 return true;
@@ -201,7 +200,7 @@ impl<W> Connection<W> {
         if id == 0 && self.send_window.available() != 0 && !self.credit_turns.is_empty() {
             self.credit_turns.retry();
             f.flow_resumed = true;
-            f.progress |= self.output.data_room() != 0;
+            f.returns |= usize::from(self.output.data_room() != 0);
         }
         true
     }

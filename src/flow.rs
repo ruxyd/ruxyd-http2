@@ -178,7 +178,8 @@ impl ReceiveWindow {
             return Err(FlowError::Overflow);
         }
         self.pending += count;
-        self.grown = true;
+        // There is no WINDOW_UPDATE of zero (RFC 9113 section 6.9).
+        self.grown |= count != 0;
         Ok(())
     }
 
@@ -239,6 +240,16 @@ mod tests {
         assert_eq!(window.remaining(), -i32::MAX);
         window.increase(i32::MAX as u32).unwrap();
         assert_eq!(window.remaining(), 0);
+    }
+
+    #[test]
+    fn a_window_that_grows_by_nothing_has_no_update() {
+        let mut window = ReceiveWindow::new(10).unwrap();
+        window.grow(0).unwrap();
+        assert!(!window.update_due());
+        window.grow(1).unwrap();
+        assert!(window.update_due());
+        assert_eq!(window.take_update(), 1);
     }
 
     #[test]

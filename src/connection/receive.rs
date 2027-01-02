@@ -184,6 +184,8 @@ impl<W> Connection<W> {
                     self.frame_since = None;
                     if pending.progress {
                         self.no_progress = 0;
+                    } else if pending.returns != 0 {
+                        self.no_progress = self.no_progress.saturating_sub(pending.returns);
                     } else if pending.header.kind == frame::WINDOW_UPDATE
                         && self.credit_returns != 0
                     {
@@ -474,7 +476,6 @@ impl<W> Connection<W> {
                 if f.table_changed {
                     self.encoder_settings_changed();
                 }
-                f.progress |= f.changed;
                 self.output_turns.retry();
             }
             frame::PING if !f.header.has(frame::ACK) => {
@@ -495,7 +496,9 @@ impl<W> Connection<W> {
                 // The current frame's temporary reply reservation was just
                 // released. Count a real credit wake if ordinary DATA can
                 // resume now, even when that reservation hid the final room.
-                f.progress |= f.flow_resumed && self.output.data_room() != 0;
+                if f.flow_resumed && self.output.data_room() != 0 {
+                    f.returns = 1;
+                }
             }
             frame::RST_STREAM => f.progress |= self.peer_reset(f.header.stream_id, &f.payload),
             frame::GOAWAY => {

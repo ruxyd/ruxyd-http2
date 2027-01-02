@@ -126,10 +126,16 @@ impl Fields {
     }
 
     /// Combine duplicate lines at their first position, OR-ing sensitivity.
+    /// Empty lines add nothing, not even a delimiter: it would leave a value
+    /// that begins or ends with white space (RFC 9113 section 8.2.1).
     ///
     /// Raw wire count/size checks must happen before this transformation.
     /// The delimiter may not be longer than the name, so rebuilding cannot grow
     /// the arena beyond its already checked offset limit.
+    ///
+    /// # Panics
+    ///
+    /// If `delimiter` is longer than `name`.
     pub fn combine(&mut self, name: &[u8], delimiter: &[u8]) {
         let mut combine = Combining::new(std::mem::take(self), name, delimiter);
         loop {
@@ -289,7 +295,13 @@ impl<'a> Combining<'a> {
                             self.part = match self.joined.as_mut() {
                                 Some(joined) if *joined + 1 < self.matches.len() => {
                                     *joined += 1;
-                                    CombinePart::Delimiter
+                                    let next = self.old.get(self.matches[*joined]).1;
+                                    let first = self.result.buf.len() == self.name_end as usize;
+                                    if first || next.is_empty() {
+                                        CombinePart::Value
+                                    } else {
+                                        CombinePart::Delimiter
+                                    }
                                 }
                                 _ => CombinePart::End,
                             };

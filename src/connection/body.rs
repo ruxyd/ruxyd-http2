@@ -127,7 +127,7 @@ impl<W> Connection<W> {
                 data,
             );
             self.body_action(reference, action);
-            f.progress = true;
+            f.returns += data.len();
         }
         self.streams.notify(reference, ReadyReason::BODY);
     }

@@ -27,14 +27,16 @@ pub const CONTROL_FRAME_RESERVE: usize = CONTROL_OUTPUT_RESERVE / HEADER_LEN;
 pub const OUTPUT_RESUME_ROOM: usize = OUTPUT_LIMIT / 4;
 /// An independent bound on file/exchange reads in flight and ready buffers.
 pub const READ_AHEAD_LIMIT: usize = 256 * 1024;
-/// Shared RFC expectation with HTTP/3: consecutive frames without progress.
+/// Shared RFC expectation with HTTP/3: frames without progress. A request that
+/// begins or ends clears the count; content takes off as many as it has octets,
+/// so that one octet in between does not pay for a thousand frames.
 pub const MAX_NO_PROGRESS_FRAMES: usize = 1024;
 /// A peer returns each received DATA frame's credit with at most one stream
 /// and one connection WINDOW_UPDATE. Late returns after the final DATA of a
 /// download are therefore expected and are not no-progress frames.
 pub const CREDIT_RETURNS_PER_DATA: usize = 2;
 /// Bounded memory of stream IDs the peer skipped (RFC 9113 section 5.1.1).
-/// A forgotten range falls back to ordinary closed-stream processing.
+/// Above it the oldest ranges are joined, over the streams between them.
 pub const SKIPPED_ID_RANGES: usize = 32;
 /// Pseudo-fields and individual Cookie lines count before normalization.
 pub const MAX_REQUEST_FIELDS: usize = 128;

@@ -14,12 +14,16 @@ pub(super) struct Validating {
 
 impl<W> Connection<W> {
     /// Remember the odd IDs between the highest stream and a newly opened one.
+    /// With no room left, the two oldest ranges become one. The streams between
+    /// them count as skipped then, which matters only to those closed since:
+    /// RFC 9113 section 5.1 lets the time end in which their frames are ignored.
     fn note_skipped_ids(&mut self, opened: u32) {
         // Client IDs are odd: 1 follows the initial zero, then steps of two.
         let expected = (self.highest_received + 1) | 1;
         if opened > expected {
             if self.skipped_ids.len() == SKIPPED_ID_RANGES {
-                self.skipped_ids.pop_front();
+                let oldest = self.skipped_ids.pop_front().expect("a full list");
+                self.skipped_ids[0].start = oldest.start;
             }
             self.skipped_ids.push_back(expected..opened);
         }
@@ -36,10 +40,11 @@ impl<W> Connection<W> {
         if new {
             self.note_skipped_ids(h.stream_id);
             self.highest_received = h.stream_id;
-        } else if self
-            .skipped_ids
-            .iter()
-            .any(|range| range.contains(&h.stream_id))
+        } else if existing.is_none()
+            && self
+                .skipped_ids
+                .iter()
+                .any(|range| range.contains(&h.stream_id))
         {
             // RFC 9113 section 5.1.1: a stream can only be opened with an ID
             // above every earlier one. Other low IDs were opened before and

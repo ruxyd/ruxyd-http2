@@ -245,8 +245,9 @@ fn window_increments_that_leave_credit_negative_are_not_progress_or_ready() {
         );
         assert!(connection.take_ready_work().is_none());
     }
-    // Both only returned credit of the DATA frame that already left.
-    assert_eq!((connection.no_progress, connection.credit_returns), (0, 0));
+    // Both only returned credit of the DATA frame that already left. What counts
+    // is the changed setting.
+    assert_eq!((connection.no_progress, connection.credit_returns), (1, 0));
     feed(
         &mut connection,
         &frame(frame::WINDOW_UPDATE, 0, 1, &1u32.to_be_bytes()),
@@ -272,6 +273,6 @@ fn only_credit_that_lets_queued_data_move_is_progress() {
         connection.credit_returns = 0;
         connection.no_progress = 7;
         feed(&mut connection, &window_update(1, amount), now, &mut host);
-        assert_eq!(connection.no_progress, if progress { 0 } else { 8 });
+        assert_eq!(connection.no_progress, if progress { 6 } else { 8 });
     }
 }

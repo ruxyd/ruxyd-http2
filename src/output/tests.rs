@@ -738,7 +738,7 @@ fn one_drain_spanning_segments_reports_every_stream_and_marker_in_order() {
         [1, 3].map(|id| Drained {
             stream_id: Some(id),
             marker: Some(Marker::End(reference(id))),
-            data_sent: true,
+            data: 1,
         })
     );
     assert_eq!(left, 0);

@@ -103,12 +103,15 @@ struct PendingFrame {
     stream: Option<StreamRef>,
     discard: bool,
     stream_error: Option<ErrorCode>,
+    /// A request began or ended.
     progress: bool,
+    /// Frames without progress that this one makes up for: its octets of
+    /// content, or one for the credit that lets a response go on.
+    returns: usize,
     setting_cursor: usize,
     window_cursor: usize,
     window_delta: i64,
     window_slots: usize,
-    changed: bool,
     table_changed: bool,
     effect_applied: bool,
     flow_resumed: bool,
@@ -140,11 +143,11 @@ impl PendingFrame {
             discard: false,
             stream_error,
             progress: false,
+            returns: 0,
             setting_cursor: 0,
             window_cursor: 0,
             window_delta: 0,
             window_slots: 0,
-            changed: false,
             table_changed: false,
             effect_applied: false,
             flow_resumed: false,
@@ -439,10 +442,10 @@ impl<W> Connection<W> {
             if let Some(stream_id) = part.stream_id {
                 Self::note_output_progress(&mut self.streams, stream_id, now);
             }
-            if part.data_sent {
+            if part.data != 0 {
                 // Delivered payload is progress even when window updates
                 // arrive before any sender had to wait for them.
-                self.no_progress = 0;
+                self.no_progress = self.no_progress.saturating_sub(part.data);
                 self.credit_returns = self.credit_returns.saturating_add(CREDIT_RETURNS_PER_DATA);
             }
             if let Some(marker) = part.marker {

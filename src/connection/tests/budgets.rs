@@ -141,6 +141,33 @@ fn repeated_ping_acknowledgements_cannot_reset_the_no_progress_budget() {
     assert_eq!(connection.error().unwrap().code, ErrorCode::EnhanceYourCalm);
 }
 
+/// Otherwise one octet in a thousand frames would pay for all of them.
+#[test]
+fn content_pays_back_as_many_frames_as_it_has_octets() {
+    let now = Instant::now();
+    let (mut connection, mut host) = setup(Config::default(), now);
+    feed(&mut connection, &head(1, false, None), now, &mut host);
+    let ping = frame(frame::PING, 0, 0, b"abcdefgh");
+    for (content, left) in [(1, 99), (40, 60), (500, 0)] {
+        let before = connection.no_progress;
+        for _ in before..100 {
+            feed(&mut connection, &ping, now, &mut host);
+            drain(&mut connection, now);
+        }
+        let data = frame(frame::DATA, 0, 1, &vec![b'x'; content]);
+        feed(&mut connection, &data, now, &mut host);
+        assert_eq!(connection.no_progress, left);
+    }
+    // Neither does a setting that goes back and forth.
+    for value in [1u8, 2, 1, 2] {
+        let before = connection.no_progress;
+        let setting = frame(frame::SETTINGS, 0, 0, &[0, 3, 0, 0, 0, value]);
+        feed(&mut connection, &setting, now, &mut host);
+        drain(&mut connection, now);
+        assert_eq!(connection.no_progress, before + 1);
+    }
+}
+
 #[test]
 fn control_saturation_holds_a_ping_until_its_ack_can_be_reserved() {
     let now = Instant::now();

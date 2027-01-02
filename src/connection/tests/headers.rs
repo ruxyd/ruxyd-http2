@@ -69,22 +69,29 @@ fn a_skipped_stream_id_cannot_be_opened_but_an_old_stream_is_only_ignored() {
 }
 
 #[test]
-fn skipped_id_memory_is_bounded_and_forgets_the_oldest_range() {
+fn skipped_id_memory_is_bounded_and_joins_the_oldest_ranges() {
     let now = Instant::now();
     let (mut connection, mut host) = setup(Config::default(), now);
     for index in 0..=SKIPPED_ID_RANGES as u32 {
         // 5, 9, 13, ...: the first jump skips 1 and 3, the others one ID.
+        // Stream 5 is open, with its trailers still to come.
         feed(
             &mut connection,
-            &head(5 + 4 * index, true, None),
+            &head(5 + 4 * index, index != 0, None),
             now,
             &mut host,
         );
     }
     assert_eq!(connection.skipped_ids.len(), SKIPPED_ID_RANGES);
-    feed(&mut connection, &head(3, true, None), now, &mut host);
+    let trailers = frame(
+        frame::HEADERS,
+        frame::END_HEADERS | frame::END_STREAM,
+        5,
+        b"\x00\x01x\x01y",
+    );
+    feed(&mut connection, &trailers, now, &mut host);
     assert!(connection.error().is_none());
-    feed(&mut connection, &head(7, true, None), now, &mut host);
+    feed(&mut connection, &head(3, true, None), now, &mut host);
     assert_eq!(connection.error().unwrap().code, ErrorCode::ProtocolError);
 }
 
